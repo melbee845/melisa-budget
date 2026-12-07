@@ -1,0 +1,40 @@
+rules_version = '2';
+// Who can do what is decided by documents in the "roles" collection:
+//   roles/<email>  { role: "owner" }   -> can add, change and delete everything
+//   roles/<email>  { role: "viewer" }  -> can see everything and write comments
+// Anyone without a roles document sees nothing.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null && request.auth.token.email_verified == true; }
+    function myEmail() { return request.auth.token.email.lower(); }
+    function roleDoc() { return /databases/$(database)/documents/roles/$(myEmail()); }
+    function hasRole() { return signedIn() && exists(roleDoc()); }
+    function isOwner() { return hasRole() && get(roleDoc()).data.role == 'owner'; }
+    function isMember() { return hasRole() && get(roleDoc()).data.role in ['owner', 'viewer']; }
+
+    // Access list. Everyone may read their own entry; the owner manages viewers.
+    match /roles/{email} {
+      allow read: if signedIn() && (email == myEmail() || isOwner());
+      allow create, update: if isOwner() && email != myEmail()
+                            && request.resource.data.role == 'viewer';
+      allow delete: if isOwner() && resource.data.role == 'viewer';
+    }
+
+    // Comments: every member can write their own; authors and the owner can delete.
+    match /comments/{id} {
+      allow read: if isMember();
+      allow create: if isMember()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 1000;
+      allow delete: if isMember() && (resource.data.uid == request.auth.uid || isOwner());
+    }
+
+    // All the money data: members read, only the owner writes.
+    match /{col}/{id} {
+      allow read: if isMember() && col != 'roles' && col != 'comments';
+      allow write: if isOwner() && col != 'roles' && col != 'comments';
+    }
+  }
+}
